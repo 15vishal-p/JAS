@@ -6,6 +6,8 @@ A portable AI skill for discovering jobs, assessing fit, preparing truthful tail
 
 This is an instruction-based workflow, not a standalone auto-apply bot. It requires an AI host with the appropriate browser, file, connector and scheduling tools. Login, verification and some declarations can require user participation. The sanitized Antigravity source toolkit is bundled under `skills/manage-job-applications/scripts/antigravity`. Browser adapters require portal-specific verification and explicit enablement; account sessions are never bundled.
 
+JAS also bundles [Local Browser Automation](skills/local-browser-automation/README.md) for repeatable JSON browser workflows. Run the [local application runner](skills/job-application/SKILL.md#watch-and-intervene-with-live-view) with `--live` to see its browser and pause or resume between application phases.
+
 ## Install and start
 
 1. Download or clone [Job Automation Skill](https://github.com/15vishal-p/job-automation-skill).

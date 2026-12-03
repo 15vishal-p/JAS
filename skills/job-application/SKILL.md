@@ -175,6 +175,18 @@ node skills/job-application/scripts/apply.js `
   --config="skills/job-application/config/profile.json"
 ```
 
+### Watch and intervene with Live View
+
+Install the Python requirements from the bundled [Local Browser Automation skill](../local-browser-automation/README.md) and use Python with Tkinter. If your Python environment is separate, set `JAS_LIVE_PYTHON` to its executable. Run your usual JAS application command with `--live`:
+
+```powershell
+node skills/job-application/scripts/apply.js --url="<application-url>" --live
+```
+
+The dashboard shows the current phase and a live preview of the browser. Click **Pause** to stop before the next available phase. After the dashboard shows **Paused**, make your correction in the application tab and click **Resume**. Keep the same job open. Resume continues from the next phase in the same session. Review changes before the runner attaches the verified CV. The closing checks run as one sequence, including the receipt check when submission is authorized.
+
+Live View uses the same dry-run default, authorization flags and duplicate checks as the standard runner. Application-stage errors still follow JAS's blocker handling. For arbitrary JSON workflows and step-level retry or manual completion, use the bundled [standalone browser skill](../local-browser-automation/SKILL.md).
+
 ### G. Run in Headless Mode
 For automated dry-run testing where browser visual display is not required:
 ```powershell

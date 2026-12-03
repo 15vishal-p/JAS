@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { ApplicationLiveView, STOP_CODE } = require('./live_dashboard');
 
 // Resolve Playwright Module across local and global environments
 function getPlaywright() {
@@ -55,6 +56,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     approvedQueue: false,
     force: false,
     headless: false,
+    live: false,
     profileDir: path.join(__dirname, '..', 'browser_profile'),
     screenshotsDir: path.join(__dirname, '..', 'screenshots')
   };
@@ -74,6 +76,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     }
     else if (arg === '--force') options.force = true;
     else if (arg === '--headless') options.headless = true;
+    else if (arg === '--live') options.live = true;
   }
 
   return options;
@@ -251,6 +254,9 @@ function detectCountry(pageText = '', urlStr = '', cvPath = '') {
 // Main Execution Routine
 async function runApplication(options) {
   const opts = Object.assign({}, parseArgs(), options);
+  if (opts.live && opts.headless) {
+    throw new Error('--live requires a visible browser. Remove --headless.');
+  }
   const profile = loadProfile(opts.config);
   const history = loadSubmissions(opts.history);
 
@@ -263,7 +269,7 @@ async function runApplication(options) {
 
   if (!opts.url) {
     console.error('Error: Missing target application URL.');
-    console.log('Usage: node apply.js --url=<url> [--cv=<pdf>] [--submit] [--approved-queue] [--headless]');
+    console.log('Usage: node apply.js --url=<url> [--cv=<pdf>] [--submit] [--approved-queue] [--headless | --live]');
     process.exit(1);
   }
 
@@ -335,9 +341,23 @@ async function runApplication(options) {
     viewport: { width: 1280, height: 900 }
   });
 
-  const page = browser.pages().length > 0 ? browser.pages()[0] : await browser.newPage();
-
+  let live;
+  let page;
+  let liveOutcome = 'error';
   try {
+    page = browser.pages()[0] || await browser.newPage();
+    if (opts.live) {
+      live = await ApplicationLiveView.open([
+        'Open and check application',
+        'Fill contact and location fields',
+        'Answer screening questions',
+        'Fill remaining fields',
+        'Attach and verify the matched CV',
+        'Capture application evidence',
+        ...(opts.submit ? ['Submit and verify receipt'] : []),
+      ], browser, page);
+    }
+    await live?.stage(1, page);
     console.log(`[Navigation] Opening: ${opts.url}...`);
     await page.goto(opts.url, { waitUntil: 'networkidle' });
 
@@ -347,11 +367,8 @@ async function runApplication(options) {
       console.warn(`[BLOCKED - JOB CLOSED] The posting at ${opts.url} is no longer active (404 or closed).`);
       const closedScreenshot = path.join(opts.screenshotsDir, `${jobId}_closed.png`);
       await page.screenshot({ path: closedScreenshot, fullPage: true }).catch(() => {});
-      await browser.close();
-      if (opts.approvedQueue) {
-        return { status: 'BLOCKED_JOB_CLOSED', jobId, company, reason: 'Posting inactive or closed (404)' };
-      }
-      process.exit(1);
+      if (!opts.approvedQueue) process.exitCode = 1;
+      return { status: 'BLOCKED_JOB_CLOSED', jobId, company, reason: 'Posting inactive or closed (404)' };
     }
 
     // Check for Interactive CAPTCHA / Bot challenge (excludes passive background scripts)
@@ -363,11 +380,8 @@ async function runApplication(options) {
       console.warn(`[BLOCKED - CAPTCHA] Interactive CAPTCHA challenge detected on ${opts.url}. Platform safeguards preserved.`);
       const captchaScreenshot = path.join(opts.screenshotsDir, `${jobId}_captcha.png`);
       await page.screenshot({ path: captchaScreenshot, fullPage: true }).catch(() => {});
-      await browser.close();
-      if (opts.approvedQueue) {
-        return { status: 'BLOCKED_CAPTCHA', jobId, company, reason: 'Interactive bot check required' };
-      }
-      process.exit(1);
+      if (!opts.approvedQueue) process.exitCode = 1;
+      return { status: 'BLOCKED_CAPTCHA', jobId, company, reason: 'Interactive bot check required' };
     }
 
     // Detect ATS platform
@@ -400,6 +414,8 @@ async function runApplication(options) {
     summary['Statutory Basis'] = statutory.details;
 
     console.log('\n[Form] Inspecting and populating candidate fields...');
+
+    await live?.stage(2, page);
 
     // 1. Candidate Names (Handles both split First/Last and unified Full Name)
     const firstNameInput = page.locator('#first_name').or(page.getByRole('textbox', { name: /first name/i })).first();
@@ -490,6 +506,8 @@ async function runApplication(options) {
         summary['Location'] = currentVal + ' (preserved)';
       }
     }
+
+    await live?.stage(3, page);
 
     // 5. Statutory Work Authorization & Sponsorship Questions (Ashby Option Groups & Greenhouse React-Select)
     // A. Ashby Yes/No Button Groups
@@ -603,6 +621,8 @@ async function runApplication(options) {
       }
     }
 
+    await live?.stage(4, page);
+
     // 6. Earliest start date
     const startDateInput = page.locator('input[class*="input-date"], input[placeholder*="Pick date"]').or(page.getByRole('textbox', { name: /start date|when can you start/i })).first();
     if (await startDateInput.isVisible().catch(() => false)) {
@@ -642,6 +662,8 @@ async function runApplication(options) {
     }
     summary['Consent'] = 'Checked';
 
+    await live?.stage(5, page);
+
     // 9. Attach Verified Exact CV
     console.log(`[Upload] Attaching verified exact CV via setInputFiles: ${cv.path}...`);
     let fileInput = page.locator('#resume, #_systemfield_resume, input[type="file"]').first();
@@ -666,6 +688,8 @@ async function runApplication(options) {
     }
     summary['CV Attached'] = `${cv.filename} (${cv.hash})`;
 
+    await live?.stage(6, page, { canPause: false });
+
     // 10. Display Application Summary
     console.log('\n--- APPLICATION SUMMARY ---');
     for (const [k, v] of Object.entries(summary)) {
@@ -680,13 +704,17 @@ async function runApplication(options) {
 
     // 12. Submission Execution or Stop
     if (!opts.submit) {
+      live?.checkStop();
       console.log('\n>>> DRY RUN FINISHED SUCCESSFULLY <<<');
       console.log('No submission was made. The form has been populated and verified.');
       console.log(`To execute actual submission, run with: --submit (or --approved-queue)\n`);
       await page.waitForTimeout(2000);
-      await browser.close();
+      liveOutcome = 'success';
       return { status: 'DRY_RUN_COMPLETED', jobId, company, summary, screenshot: dryRunScreenshotPath };
     }
+
+    // Keep the submission and receipt check together once submission begins.
+    await live?.stage(7, page, { canPause: false });
 
     // AUTHORIZED SUBMISSION PATH (STANDING AUTHORIZATION ACTIVE)
     console.log('\n[SUBMIT] Submission authorized (--submit / --approved-queue). Submitting application...');
@@ -742,11 +770,8 @@ async function runApplication(options) {
         reason: 'Submit clicked but success confirmation was not verified or errors remained. Automatic retries blocked.'
       });
 
-      await browser.close();
-      if (opts.approvedQueue) {
-        return { status: 'UNCERTAIN', jobId, company, reason: 'Unconfirmed receipt or validation error', screenshot: uncertainPath };
-      }
-      process.exit(1);
+      if (!opts.approvedQueue) process.exitCode = 1;
+      return { status: 'UNCERTAIN', jobId, company, reason: 'Unconfirmed receipt or validation error', screenshot: uncertainPath };
     }
 
     // Success Confirmed
@@ -769,21 +794,33 @@ async function runApplication(options) {
     console.log(`Recorded submission in: ${opts.history}`);
 
     await page.waitForTimeout(2000);
-    await browser.close();
+    liveOutcome = 'success';
     return { status: 'CONFIRMED', jobId, company, record, screenshot: confirmScreenshotPath };
   } catch (err) {
+    if (err.code === STOP_CODE) {
+      liveOutcome = 'stopped';
+      console.log(err.message);
+      if (!opts.approvedQueue) process.exitCode = 130;
+      return { status: 'STOPPED', jobId, company };
+    }
     console.error(`\n[Execution Error]: ${err.message}`);
     const errorScreenshot = path.join(opts.screenshotsDir, `${jobId}_error.png`);
     try {
       await page.screenshot({ path: errorScreenshot, fullPage: true });
       console.log(`Error state captured: ${errorScreenshot}`);
     } catch (e) {}
-    await browser.close();
     if (opts.approvedQueue) {
       console.log(`[QUEUE BLOCKER] Application failed validation/execution: ${err.message}`);
-      return { status: 'BLOCKED_ERROR', jobId, company, reason: err.message, screenshot: errorScreenshot };
+    } else {
+      process.exitCode = 1;
     }
-    process.exit(1);
+    return { status: 'BLOCKED_ERROR', jobId, company, reason: err.message, screenshot: errorScreenshot };
+  } finally {
+    if (live) {
+      await live.captureFinal();
+      live.finish(liveOutcome);
+    }
+    await browser.close();
   }
 }
 
